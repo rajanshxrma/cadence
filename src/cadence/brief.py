@@ -19,7 +19,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from cadence import store
+from cadence import baselines, store
 
 _SLEEP_SAME_NIGHT_WINDOW = timedelta(hours=12)
 
@@ -198,5 +198,14 @@ def health_context(conn: sqlite3.Connection) -> str:
             f"Step count trend: {steps_trend['recent_avg']:.0f}/day this week, "
             f"{direction} {abs(steps_trend['delta_percent']):.0f}% vs the week before."
         )
+
+    # Personal-baseline anomalies -- omitted entirely (not "none found")
+    # when there isn't 14+ days of history yet, per baselines.py's honesty
+    # guardrail; only appears here when there's something real to say.
+    anomalies = baselines.detect_anomalies(conn)
+    if anomalies:
+        for a in anomalies:
+            tag = " [SERIOUS]" if a["serious"] else ""
+            lines.append(f"⚠ {baselines.format_anomaly(a)}{tag}")
 
     return "\n".join(lines)

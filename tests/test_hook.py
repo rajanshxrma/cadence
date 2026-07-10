@@ -107,6 +107,74 @@ def test_stale_data_nudges_instead_of_going_silent_forever(tmp_path):
     assert hook.hook_payload(state_path=state, db_path=db) is None
 
 
+def _seed_baseline_history(db_path, days=20, rhr_values=None):
+    """Seeds `days` days of RHR history ending yesterday, plus a healthy
+    sleep row so health_context() doesn't render the empty-store branch."""
+    conn = store.connect(db_path)
+    yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).date()
+    values = rhr_values or ([54.0, 55.0, 56.0, 55.0] * ((days // 4) + 1))[:days]
+    for i, val in enumerate(values):
+        d = (yesterday - timedelta(days=i)).isoformat()
+        store.upsert_recovery(conn, "whoop", f"c{i}", date=d, resting_heart_rate=val)
+    now = datetime.now(timezone.utc)
+    store.upsert_sleep(
+        conn, "whoop", "s1", start_time=(now - timedelta(hours=7.5)).isoformat(), end_time=now.isoformat(),
+        duration_seconds=27000, performance_percent=85,
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_second_session_same_day_stays_silent_with_no_new_anomaly(tmp_path):
+    db = tmp_path / "c.db"
+    state = tmp_path / "state.json"
+    _seed_baseline_history(db)  # steady RHR, no deviation
+
+    assert hook.hook_payload(state_path=state, db_path=db) is not None  # first injection
+    assert hook.hook_payload(state_path=state, db_path=db) is None  # nothing new
+
+
+def test_second_session_same_day_fires_on_new_serious_anomaly(tmp_path):
+    db = tmp_path / "c.db"
+    state = tmp_path / "state.json"
+    _seed_baseline_history(db)
+
+    first = hook.hook_payload(state_path=state, db_path=db)
+    assert first is not None
+
+    # A serious deviation lands (e.g. an 8pm auto-sync) AFTER the first
+    # session already consumed today's injection.
+    conn = store.connect(db)
+    conn.execute(
+        "UPDATE recovery SET resting_heart_rate = 90.0 WHERE id = 'whoop:c0'"
+    )
+    conn.commit()
+    conn.close()
+
+    second = hook.hook_payload(state_path=state, db_path=db)
+    assert second is not None
+    assert "new health signal" in second
+    assert "Resting heart rate" in second
+
+
+def test_same_serious_anomaly_does_not_refire_every_session(tmp_path):
+    db = tmp_path / "c.db"
+    state = tmp_path / "state.json"
+    _seed_baseline_history(db)
+    hook.hook_payload(state_path=state, db_path=db)  # first injection
+
+    conn = store.connect(db)
+    conn.execute("UPDATE recovery SET resting_heart_rate = 90.0 WHERE id = 'whoop:c0'")
+    conn.commit()
+    conn.close()
+
+    second = hook.hook_payload(state_path=state, db_path=db)
+    assert second is not None  # new anomaly -- fires once
+
+    third = hook.hook_payload(state_path=state, db_path=db)
+    assert third is None  # same anomaly, already surfaced -- no re-fire
+
+
 def test_hook_json_shape(capsys, tmp_path):
     db = tmp_path / "c.db"
     state = tmp_path / "state.json"

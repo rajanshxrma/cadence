@@ -9,10 +9,15 @@ night) instead of working blind.
 
 Injection cadence, per rajan's explicit choice: FIRST SESSION OF THE DAY
 only, then silent -- mirroring the reminders-hook convention that a hook
-which speaks every single session becomes noise nobody reads. (Baseline-
-anomaly re-injection on off days arrives with the Phase B baselines
-module.) The "already injected today" state lives in
-~/.cadence/hook-state.json.
+which speaks every single session becomes noise nobody reads. ONE
+exception: if a NEW serious baseline anomaly (|z| >= SERIOUS_Z) appears
+after the day's first injection -- e.g. the 8pm auto-sync lands a real
+deviation that wasn't there at 8am -- a focused alert fires even on a
+later session, because a genuine new health signal outranks the
+once-daily quota. Both the "injected today" flag and the set of serious
+anomaly metrics already surfaced today live in ~/.cadence/hook-state.json,
+so a metric already flagged once doesn't re-fire every session for the
+rest of the day.
 
 The hook must NEVER block or break a session: no network calls (reads the
 local SQLite store only), and every failure path returns silence rather
@@ -28,7 +33,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from cadence import brief, store
+from cadence import baselines, brief, store
 
 HOOK_STATE_PATH = Path.home() / ".cadence" / "hook-state.json"
 
@@ -89,17 +94,37 @@ def _adaptive_hints(conn) -> list[str]:
     return hints
 
 
+def _new_serious_anomaly_alert(conn, state: dict, state_path: Path, today: str) -> str | None:
+    """Called on sessions AFTER the day's first injection already fired.
+    Stays silent unless a serious baseline anomaly exists now that wasn't
+    already surfaced today -- e.g. the 8pm sync landed a real deviation
+    the 8am one didn't have. A metric already flagged today never re-fires
+    (tracked via serious_anomaly_metrics in state), so this can't turn
+    into per-session noise."""
+    current = baselines.detect_anomalies(conn)
+    current_serious = {a["metric"]: a for a in current if a["serious"]}
+    previously_seen = set(state.get("serious_anomaly_metrics", []))
+    new_metrics = set(current_serious) - previously_seen
+    if not new_metrics:
+        return None
+
+    lines = [baselines.format_anomaly(current_serious[m]) for m in sorted(new_metrics)]
+    state["serious_anomaly_metrics"] = sorted(set(current_serious))
+    _save_state(state_path, state)
+    return f"cadence -- new health signal today ({today}): " + "; ".join(lines)
+
+
 def hook_payload(state_path: Path | None = None, db_path: Path | None = None) -> str | None:
     """Returns the additionalContext string to inject, or None for silence.
-    Silent when: already injected today, the store doesn't exist yet, or
-    anything at all goes wrong (never break session startup)."""
+    Silent when: already injected today with no new serious anomaly since,
+    the store doesn't exist yet, or anything at all goes wrong (never
+    break session startup)."""
     if state_path is None:
         state_path = HOOK_STATE_PATH
     try:
         today = date.today().isoformat()
         state = _load_state(state_path)
-        if state.get("last_injected_date") == today:
-            return None
+        already_injected_today = state.get("last_injected_date") == today
 
         effective_db = db_path if db_path is not None else store.DEFAULT_DB_PATH
         if not Path(effective_db).exists():
@@ -107,6 +132,9 @@ def hook_payload(state_path: Path | None = None, db_path: Path | None = None) ->
 
         conn = store.connect(effective_db)
         try:
+            if already_injected_today:
+                return _new_serious_anomaly_alert(conn, state, state_path, today)
+
             context = brief.health_context(conn)
             if context.startswith("No recent sleep data") and "No recovery" in context:
                 # All-placeholder brief. Two very different situations
@@ -123,7 +151,7 @@ def hook_payload(state_path: Path | None = None, db_path: Path | None = None) ->
                 if not has_history:
                     return None
                 newest = conn.execute("SELECT MAX(date) FROM recovery").fetchone()[0]
-                _save_state(state_path, {"last_injected_date": today})
+                _save_state(state_path, {"last_injected_date": today, "serious_anomaly_metrics": []})
                 detail = f" (newest recovery: {newest})" if newest else ""
                 return (
                     f"Rajan's health context (cadence, {today}): no recent data -- the local "
@@ -131,6 +159,7 @@ def hook_payload(state_path: Path | None = None, db_path: Path | None = None) ->
                     "`cadence import-apple-health` to refresh."
                 )
             hints = _adaptive_hints(conn)
+            serious_now = sorted({a["metric"] for a in baselines.detect_anomalies(conn) if a["serious"]})
         finally:
             conn.close()
 
@@ -138,7 +167,12 @@ def hook_payload(state_path: Path | None = None, db_path: Path | None = None) ->
         if hints:
             lines.append("Adaptive hints: " + " ".join(hints))
 
-        _save_state(state_path, {"last_injected_date": today})
+        # health_context() already renders any anomalies inline (see
+        # brief.py), so this first injection covers them too -- seeding
+        # serious_anomaly_metrics here is what lets _new_serious_anomaly_alert
+        # correctly recognize them as "already seen" rather than re-firing
+        # on the very next session.
+        _save_state(state_path, {"last_injected_date": today, "serious_anomaly_metrics": serious_now})
         return "\n".join(lines)
     except Exception:
         return None  # a health hook must never break a session

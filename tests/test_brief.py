@@ -49,6 +49,35 @@ def test_health_context_falls_back_to_apple_health_vitals_when_no_whoop_recovery
     assert "Recovery (WHOOP)" not in context
 
 
+def test_health_context_includes_anomaly_when_baseline_deviates(isolated_db):
+    now = datetime.now(timezone.utc)
+    store.upsert_sleep(
+        isolated_db, "whoop", "s1", start_time=(now - timedelta(hours=8)).isoformat(), end_time=now.isoformat(),
+        duration_seconds=25200, performance_percent=88,
+    )
+    yesterday_date = (now - timedelta(days=1)).date()
+    for i, val in enumerate([54.0, 55.0, 56.0, 55.0] * 5):
+        d = (yesterday_date - timedelta(days=i)).isoformat()
+        store.upsert_recovery(isolated_db, "whoop", f"c{i}", date=d, resting_heart_rate=val)
+    store.upsert_recovery(isolated_db, "whoop", "c_today", date=now.date().isoformat(),
+                           recovery_score_percent=70, resting_heart_rate=75.0)
+    isolated_db.commit()
+
+    context = brief.health_context(isolated_db)
+    assert "⚠" in context
+    assert "Resting heart rate" in context
+
+
+def test_health_context_omits_anomaly_section_with_insufficient_history(isolated_db):
+    # Reuses the standard fixture from the full-whoop-data test -- only 1
+    # day of recovery history, well below MIN_BASELINE_DAYS.
+    now = datetime.now(timezone.utc)
+    store.upsert_recovery(isolated_db, "whoop", "c1", date=now.date().isoformat(), resting_heart_rate=90.0)
+    isolated_db.commit()
+    context = brief.health_context(isolated_db)
+    assert "⚠" not in context
+
+
 def test_health_context_with_no_data_at_all(isolated_db):
     context = brief.health_context(isolated_db)
     assert "No recent sleep data" in context

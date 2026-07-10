@@ -14,6 +14,7 @@ for a local, small (~single-user) database."""
 
 from __future__ import annotations
 
+from cadence import baselines as baselines_module
 from cadence import brief, store
 
 
@@ -108,6 +109,34 @@ def get_trends(metric: str, window_days: int = 7) -> dict:
         conn.close()
 
 
+def get_baselines() -> dict:
+    """Returns rajan's personal 30-day rolling baselines (mean/std/n) for
+    each tracked metric (recovery score, HRV, resting heart rate,
+    respiratory rate, sleep duration/efficiency). A metric is OMITTED
+    entirely if there isn't yet enough history to trust a baseline (14+
+    days) -- absence means "not enough data," never zero or null standing
+    in for real numbers."""
+    conn = store.connect()
+    try:
+        return baselines_module.get_baselines(conn)
+    finally:
+        conn.close()
+
+
+def get_anomalies() -> list[dict]:
+    """Returns today's metrics that deviate meaningfully (|z| >= 1.5) from
+    rajan's own 30-day personal baseline -- e.g. a resting heart rate
+    well above his normal range. Empty list means nothing deviates, OR
+    there isn't enough history yet to say (both are honest, silent
+    outcomes -- call get_baselines() to check which). Each result is an
+    observational flag, not a diagnosis -- describes what changed, not why."""
+    conn = store.connect()
+    try:
+        return baselines_module.detect_anomalies(conn)
+    finally:
+        conn.close()
+
+
 def _days_ago(days: int) -> str:
     from datetime import date, timedelta
 
@@ -127,4 +156,6 @@ REGISTRY = {
     "get_workouts": get_workouts,
     "get_daily_metric": get_daily_metric,
     "get_trends": get_trends,
+    "get_baselines": get_baselines,
+    "get_anomalies": get_anomalies,
 }

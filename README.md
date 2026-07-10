@@ -63,6 +63,23 @@ cadence auth --store-client   # one-time: persist client creds to Keychain so un
 
 Wire-up: a 15-line shim script in your hooks config calls `cadence hook`; a launchd job runs `cadence sync --quiet` twice daily. The hook never blocks a session -- no network calls (local SQLite reads only), and every failure path chooses silence over a broken session startup.
 
+## Personal baselines and anomaly detection (v0.3.0)
+
+Every threshold below is PERSONAL, never a population norm -- cadence builds a real 30-day rolling mean/std of your own history per metric (recovery score, HRV, resting heart rate, respiratory rate, sleep duration/efficiency) and flags today's value only when it's a real statistical deviation (|z| >= 1.5) from *your* normal, not some generic chart's idea of normal.
+
+**The honesty guardrail that matters most here:** a metric is silently omitted from baselines (not shown with a misleading small n) until there are 14+ days of real history behind it. An anomaly built on 3 data points is noise dressed up as insight -- this project would rather say nothing than say something confidently wrong.
+
+```
+cadence baseline   # prints current baselines + any deviations today
+```
+
+Anomalies surface three ways, each calibrated to how urgent they are:
+- **In `brief`/the session hook** -- inline, every time they exist.
+- **A focused re-alert mid-day** -- if a NEW serious deviation (|z| >= 2.5) appears after the day's first session already happened (e.g. an 8pm sync lands something the 8am one didn't have), the hook fires again just for that -- a real new signal outranks the once-daily quota. Already-seen deviations never re-fire the same day.
+- **A macOS notification from the unattended sync job** for the serious tier specifically -- the one thing worth interrupting silence for.
+
+**Weekly digest:** `cadence digest` writes a dated summary to `~/ai-brain/digests/cadence/` and commits+pushes it (ai-brain is private, so this auto-pushes with no prompt, per the same convention as this project's other digest routines). Email delivery is intentionally NOT wired up yet -- see `digest.py`'s module docstring for why (a parallel routine already flagged digest-email fatigue; adding a 7th one without that conversation happening first would be the wrong call).
+
 ## How it works
 
 | | WHOOP | Apple Health |
@@ -83,6 +100,7 @@ Both sources get normalized into one local SQLite schema (`sleep`, `recovery`, `
 5. **A real test-isolation bug, caught by its own test:** `store.connect()`'s default argument originally bound `DEFAULT_DB_PATH` at function-*definition* time, so reassigning `store.DEFAULT_DB_PATH` in a test (to isolate it from the real `~/.cadence/cadence.db`) silently had no effect -- an early test run actually wrote real synthetic test rows into the real local store on the dev machine before this was caught and fixed. `tests/test_tools.py::test_tools_never_touch_real_default_db_path` now guards against a regression.
 6. **A partial-day bias in the trend math, found by the first run against real data -- the kind of bug synthetic tests can't catch.** The week-over-week trend originally included *today* in the recent window; a `cadence brief` run in the early morning counted that morning's few hundred steps as a full day, and the first live report claimed steps were "down 56% vs the week before" -- partly an artifact of when the command happened to run, not real behavior. A health brief that's subtly wrong depending on the time of day is worse than no brief. Both comparison windows now cover complete days only, ending at yesterday, with a regression test pinning today's exclusion.
 7. **WHOOP's `start`/`end` params silently 404 on a bare date.** Found live: `?start=2026-06-10` returns a plain 404 (not a validation error), while the identical request with `?start=2026-06-10T00:00:00.000Z` returns 200 with data. Full ISO8601 datetimes only -- now enforced by `_iso_datetime()` with its own regression test.
+8. **The same lexicographic-date-comparison bug, twice, in two different modules.** `sleep`/`workouts` rows store full ISO timestamps ("2026-07-10T03:00:00Z"), which sort *after* a bare date string ("2026-07-10") -- so a bare `date.today().isoformat()` upper bound silently excludes today's own rows. This was already found and fixed once in `apple_health.py`'s tests; it recurred in `digest.py` (a genuinely new bug, not a regression of the first) because the fix pattern (`brief.py`'s `+1 day` buffer) wasn't applied to the new module by default. Now consistent everywhere query bounds are built. Worth remembering: a fixed bug in one module doesn't protect a sibling module written later -- the pattern has to be applied deliberately each time, not assumed.
 
 ## Limitations, stated honestly
 

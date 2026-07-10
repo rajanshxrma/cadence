@@ -1,11 +1,11 @@
 """CLI entrypoint: `cadence auth`, `cadence sync`, `cadence import-apple-health <path>`,
-`cadence brief`, `cadence hook`, `cadence mcp`."""
+`cadence brief`, `cadence baseline`, `cadence hook`, `cadence digest`, `cadence mcp`."""
 
 import argparse
 import subprocess
 import sys
 
-from cadence import auth, brief, store, whoop
+from cadence import auth, baselines, brief, digest, store, whoop
 from cadence import apple_health as apple_health_module
 
 
@@ -42,7 +42,18 @@ def main() -> None:
     subparsers.add_parser("brief", help="Print a natural-language health summary")
 
     subparsers.add_parser(
+        "baseline", help="Print personal 30-day baselines and any current anomalies"
+    )
+
+    subparsers.add_parser(
         "hook", help="Print the SessionStart hook JSON (first session of the day; silent otherwise)"
+    )
+
+    digest_parser = subparsers.add_parser(
+        "digest", help="Write a weekly health digest to ~/ai-brain/digests/cadence/ (commits + pushes by default)"
+    )
+    digest_parser.add_argument(
+        "--no-commit", action="store_true", help="Write the digest file only -- skip the ai-brain git commit/push"
     )
 
     subparsers.add_parser("mcp", help="Run the MCP server (stdio)")
@@ -64,6 +75,13 @@ def main() -> None:
                     f"Synced {counts['recovery']} recovery, {counts['sleep']} sleep, "
                     f"{counts['workout']} workout record(s) from the last {args.days} days."
                 )
+            if args.quiet:
+                # A serious deviation (|z| >= SERIOUS_Z) is the one thing
+                # worth interrupting an otherwise-silent unattended sync
+                # for -- everything else waits for the next session brief.
+                serious = [a for a in baselines.detect_anomalies(conn) if a["serious"]]
+                for a in serious:
+                    _notify("cadence", baselines.format_anomaly(a))
         except auth.AuthError as e:
             if args.quiet:
                 # Unattended failure must surface somewhere a human will
@@ -92,10 +110,39 @@ def main() -> None:
         finally:
             conn.close()
 
+    elif args.command == "baseline":
+        conn = store.connect()
+        try:
+            current = baselines.get_baselines(conn)
+            if not current:
+                print(f"Not enough history yet -- need {baselines.MIN_BASELINE_DAYS}+ days per metric.")
+            else:
+                for spec_name, b in current.items():
+                    print(f"{b['display_name']}: {b['mean']:.1f} ± {b['std']:.1f}{b['unit']} (n={b['n']})")
+            anomalies = baselines.detect_anomalies(conn)
+            if anomalies:
+                print("\nToday's deviations:")
+                for a in anomalies:
+                    tag = " [SERIOUS]" if a["serious"] else ""
+                    print(f"  {baselines.format_anomaly(a)}{tag}")
+        finally:
+            conn.close()
+
     elif args.command == "hook":
         from cadence import hook as hook_module
 
         hook_module.print_hook_json(hook_module.hook_payload())
+
+    elif args.command == "digest":
+        conn = store.connect()
+        try:
+            path = digest.write_digest(conn)
+            print(f"Wrote {path}")
+            if not args.no_commit:
+                digest.commit_and_push_digest(path)
+                print("Committed and pushed to ai-brain.")
+        finally:
+            conn.close()
 
     elif args.command == "mcp":
         from cadence.server import main as run_server

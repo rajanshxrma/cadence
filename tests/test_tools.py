@@ -33,7 +33,10 @@ def _seed_some_data():
 
 
 def test_registry_contains_all_expected_tools():
-    expected = {"health_context", "get_sleep", "get_recovery", "get_workouts", "get_daily_metric", "get_trends"}
+    expected = {
+        "health_context", "get_sleep", "get_recovery", "get_workouts", "get_daily_metric",
+        "get_trends", "get_baselines", "get_anomalies",
+    }
     assert set(tools.REGISTRY.keys()) == expected
 
 
@@ -95,6 +98,48 @@ def test_get_daily_metric_tool():
 def test_get_trends_tool_with_no_data_returns_none_fields():
     result = tools.get_trends("step_count")
     assert result == {"recent_avg": None, "prior_avg": None, "delta_percent": None}
+
+
+def test_get_baselines_tool_empty_with_insufficient_history():
+    _seed_some_data()  # only 1 day of recovery -- below MIN_BASELINE_DAYS
+    assert tools.get_baselines() == {}
+
+
+def test_get_baselines_tool_with_real_history():
+    from datetime import date
+
+    conn = store.connect()
+    yesterday = date.today() - timedelta(days=1)
+    for i in range(20):
+        d = (yesterday - timedelta(days=i)).isoformat()
+        store.upsert_recovery(conn, "whoop", f"c{i}", date=d, recovery_score_percent=70.0, resting_heart_rate=55.0)
+    conn.commit()
+    conn.close()
+
+    result = tools.get_baselines()
+    assert result["recovery_score"]["n"] == 20
+    assert result["recovery_score"]["mean"] == 70.0
+
+
+def test_get_anomalies_tool_empty_with_insufficient_history():
+    _seed_some_data()
+    assert tools.get_anomalies() == []
+
+
+def test_get_anomalies_tool_flags_real_deviation():
+    from datetime import date
+
+    conn = store.connect()
+    yesterday = date.today() - timedelta(days=1)
+    for i, val in enumerate([54.0, 55.0, 56.0, 55.0] * 5):
+        d = (yesterday - timedelta(days=i)).isoformat()
+        store.upsert_recovery(conn, "whoop", f"c{i}", date=d, resting_heart_rate=val)
+    store.upsert_recovery(conn, "whoop", "c_today", date=date.today().isoformat(), resting_heart_rate=75.0)
+    conn.commit()
+    conn.close()
+
+    result = tools.get_anomalies()
+    assert any(a["metric"] == "resting_heart_rate" and a["direction"] == "above" for a in result)
 
 
 def test_tools_never_touch_real_default_db_path(tmp_path):
