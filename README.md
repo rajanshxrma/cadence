@@ -51,6 +51,18 @@ Point your Claude client at it (`claude mcp add cadence -- cadence mcp`, or the 
 
 Client id/secret are read from environment variables only -- never written to disk, never committed. `keyring` (the library used for token storage) needs an OS credential store; on macOS that's Keychain, no extra setup.
 
+## Health-aware AI sessions (v0.2.0)
+
+The piece that makes this more than a data viewer: `cadence hook` emits a [Claude Code SessionStart hook](https://docs.anthropic.com) payload, so the **first Claude session of each day opens already knowing your physiological state** -- last night's sleep, today's recovery, recent strain -- plus a one-line adaptive hint when the numbers warrant one (low recovery: "favor lighter work over marathon builds"; short sleep: flagged; data gone stale: a re-sync nudge instead of silent death). Second session of the day: silent, by design -- a hook that talks every session is noise.
+
+```
+cadence hook          # prints the SessionStart JSON (or nothing -- silence is a feature)
+cadence sync --quiet  # unattended mode for a launchd/cron job; macOS-notifies if re-auth is ever needed
+cadence auth --store-client   # one-time: persist client creds to Keychain so unattended sync needs no env vars
+```
+
+Wire-up: a 15-line shim script in your hooks config calls `cadence hook`; a launchd job runs `cadence sync --quiet` twice daily. The hook never blocks a session -- no network calls (local SQLite reads only), and every failure path chooses silence over a broken session startup.
+
 ## How it works
 
 | | WHOOP | Apple Health |

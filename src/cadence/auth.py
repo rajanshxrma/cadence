@@ -56,6 +56,7 @@ REDIRECT_URI = "https://github.com/rajanshxrma/cadence"
 
 _KEYRING_SERVICE = "cadence-whoop"
 _KEYRING_USER = "tokens"
+_KEYRING_CLIENT_USER = "client"
 
 
 class AuthError(RuntimeError):
@@ -65,16 +66,46 @@ class AuthError(RuntimeError):
 
 
 def _client_credentials() -> tuple[str, str]:
+    """Keychain first, environment variables second. The Keychain copy
+    exists so unattended contexts (the launchd auto-sync job) can refresh
+    tokens without secrets ever sitting in a plaintext plist or shell
+    profile -- run `cadence auth --store-client` once (with the env vars
+    set) to persist them; see store_client_credentials()."""
+    raw = keyring.get_password(_KEYRING_SERVICE, _KEYRING_CLIENT_USER)
+    if raw:
+        stored = json.loads(raw)
+        return stored["client_id"], stored["client_secret"]
+
     client_id = os.environ.get("CADENCE_WHOOP_CLIENT_ID")
     client_secret = os.environ.get("CADENCE_WHOOP_CLIENT_SECRET")
     if not client_id or not client_secret:
         raise AuthError(
-            "CADENCE_WHOOP_CLIENT_ID / CADENCE_WHOOP_CLIENT_SECRET are not set. "
+            "No WHOOP client credentials found in Keychain or environment. "
             "Register a personal app at https://developer.whoop.com/ (redirect URL "
-            f"must be exactly {REDIRECT_URI}), then export both env vars before "
-            "running `cadence auth`. See README's Setup section."
+            f"must be exactly {REDIRECT_URI}), export CADENCE_WHOOP_CLIENT_ID and "
+            "CADENCE_WHOOP_CLIENT_SECRET, then run `cadence auth --store-client` "
+            "once to persist them to Keychain. See README's Setup section."
         )
     return client_id, client_secret
+
+
+def store_client_credentials() -> None:
+    """Reads the client id/secret from the environment and persists them to
+    Keychain so future runs (including unattended launchd syncs) never need
+    the env vars again. Raises AuthError if the env vars aren't set."""
+    client_id = os.environ.get("CADENCE_WHOOP_CLIENT_ID")
+    client_secret = os.environ.get("CADENCE_WHOOP_CLIENT_SECRET")
+    if not client_id or not client_secret:
+        raise AuthError(
+            "CADENCE_WHOOP_CLIENT_ID / CADENCE_WHOOP_CLIENT_SECRET must be set in "
+            "the environment to store them -- export both, then rerun "
+            "`cadence auth --store-client`."
+        )
+    keyring.set_password(
+        _KEYRING_SERVICE, _KEYRING_CLIENT_USER,
+        json.dumps({"client_id": client_id, "client_secret": client_secret}),
+    )
+    print("Client credentials stored in macOS Keychain -- the env vars are no longer needed.")
 
 
 def _save_tokens(access_token: str, refresh_token: str, expires_in: int) -> None:

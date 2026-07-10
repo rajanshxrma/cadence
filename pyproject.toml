@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cadence"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local-first health-context engine -- pulls WHOOP and Apple Health into one local store, exposes it to Claude via MCP and a brief command, nothing re-uploaded anywhere"
 readme = "README.md"
 license = { text = "MIT" }
