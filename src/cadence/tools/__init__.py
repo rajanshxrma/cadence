@@ -1,0 +1,126 @@
+"""MCP-exposed tools -- thin, typed adapters over store.py/brief.py.
+
+Mirrors orchard's `REGISTRY` convention (one dict mapping tool name ->
+function, so server.py doesn't need to know about each tool individually).
+Unlike orchard's tools (each wrapping real AppleScript/subprocess logic
+substantial enough to earn its own module), cadence's tools are all thin
+queries over the same local store -- kept together in this one file rather
+than fragmented into six near-empty modules.
+
+Each function opens its own short-lived SQLite connection rather than
+sharing one across calls -- simpler and safer for an MCP server that may
+field concurrent tool calls, and SQLite connection overhead is negligible
+for a local, small (~single-user) database."""
+
+from __future__ import annotations
+
+from cadence import brief, store
+
+
+def health_context() -> str:
+    """Returns a natural-language summary of recent physiological state:
+    last sleep, current recovery (or raw vitals if no WHOOP recovery score
+    is available), the most recent workout, and a step-count trend. This
+    is the tool to call for "how is rajan doing" -- everything else below
+    is for a more specific follow-up question."""
+    conn = store.connect()
+    try:
+        return brief.health_context(conn)
+    finally:
+        conn.close()
+
+
+def get_sleep(days: int = 7) -> list[dict]:
+    """Returns raw sleep session records from the last `days` days, newest
+    first, across both WHOOP and Apple Health (each row's `source` field
+    says which). Use this for sleep detail beyond what health_context()
+    summarizes -- e.g. a specific night's stage breakdown."""
+    conn = store.connect()
+    try:
+        start = _days_ago(days)
+        end = _today_plus_one()
+        return [dict(r) for r in store.get_sleep(conn, start, end)]
+    finally:
+        conn.close()
+
+
+def get_recovery(days: int = 7) -> list[dict]:
+    """Returns raw WHOOP recovery records (recovery score, HRV, resting
+    heart rate, SpO2, skin temp) from the last `days` days, newest first.
+    WHOOP-only -- Apple Health has no equivalent computed recovery score."""
+    conn = store.connect()
+    try:
+        start = _days_ago(days)
+        end = _today_plus_one()
+        return [dict(r) for r in store.get_recovery(conn, start, end)]
+    finally:
+        conn.close()
+
+
+def get_workouts(days: int = 7) -> list[dict]:
+    """Returns workout records from the last `days` days, newest first,
+    across both sources. WHOOP rows include strain/heart-rate; Apple
+    Health rows include whatever the Health app logged for that workout."""
+    conn = store.connect()
+    try:
+        start = _days_ago(days)
+        end = _today_plus_one()
+        whoop = [dict(r) for r in store.get_workouts(conn, start, end, source="whoop")]
+        apple_health = [dict(r) for r in store.get_workouts(conn, start, end, source="apple_health")]
+        combined = whoop + apple_health
+        combined.sort(key=lambda r: r["start_time"], reverse=True)
+        return combined
+    finally:
+        conn.close()
+
+
+def get_daily_metric(metric: str, days: int = 7) -> list[dict]:
+    """Returns a daily time series for one metric (e.g. "step_count",
+    "active_energy_kcal", "resting_heart_rate_bpm", "hrv_sdnn_ms",
+    "respiratory_rate_bpm", "vo2max", "exercise_minutes",
+    "walking_running_distance_m", "basal_energy_kcal") over the last
+    `days` days, oldest first. All of these come from Apple Health except
+    where WHOOP populates the same concept via get_recovery()."""
+    conn = store.connect()
+    try:
+        start = _days_ago(days)
+        end = _today_plus_one()
+        return [dict(r) for r in store.get_daily_metric(conn, metric, start, end)]
+    finally:
+        conn.close()
+
+
+def get_trends(metric: str, window_days: int = 7) -> dict:
+    """Compares the average of `metric` (see get_daily_metric for valid
+    names) over the last `window_days` days against the `window_days`
+    before that -- e.g. window_days=7 answers "is this week's step count
+    up or down vs last week." Returns recent_avg, prior_avg, and
+    delta_percent (None if there's no prior-window data to compare against)."""
+    conn = store.connect()
+    try:
+        result = brief._trend(conn, metric, window_days)
+        return result or {"recent_avg": None, "prior_avg": None, "delta_percent": None}
+    finally:
+        conn.close()
+
+
+def _days_ago(days: int) -> str:
+    from datetime import date, timedelta
+
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
+def _today_plus_one() -> str:
+    from datetime import date, timedelta
+
+    return (date.today() + timedelta(days=1)).isoformat()
+
+
+REGISTRY = {
+    "health_context": health_context,
+    "get_sleep": get_sleep,
+    "get_recovery": get_recovery,
+    "get_workouts": get_workouts,
+    "get_daily_metric": get_daily_metric,
+    "get_trends": get_trends,
+}

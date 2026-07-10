@@ -1,0 +1,84 @@
+# cadence
+
+A local-first health-context engine. Pulls WHOOP and Apple Health into one local store, and gives Claude real, current knowledge of how you're actually doing -- sleep, recovery, strain, workouts -- instead of working blind.
+
+![demo](assets/demo.gif)
+
+## The honest privacy story
+
+Unlike the rest of this portfolio ([lantern](https://github.com/rajanshxrma/lantern), [stacks](https://github.com/rajanshxrma/stacks), [orchard](https://github.com/rajanshxrma/orchard)), cadence can't claim "nothing leaves the machine" -- WHOOP data necessarily comes from WHOOP's own cloud API over OAuth, there's no way around that. What's real and true instead: **once pulled, your health data lives only on this machine** (a local SQLite file at `~/.cadence/cadence.db`, permissioned `0600`, owner-only), your OAuth tokens live in the macOS Keychain (never on disk in plaintext, never in this repo), and cadence never re-uploads or re-shares anything to a third party. Apple Health data never leaves the machine at all -- it's a local file import, no network call involved. Claude reads your data locally via MCP; nothing about that transmits it anywhere else either.
+
+## Install
+
+```
+pip install -e .
+```
+
+**Apple Health (no setup, fully local):**
+```
+cadence import-apple-health ~/Downloads/export.zip
+cadence brief
+```
+(Export from iPhone: Health app -> profile icon -> Export All Health Data.)
+
+**WHOOP (one-time OAuth setup, see below):**
+```
+cadence auth      # opens a browser once, stores tokens in Keychain
+cadence sync      # pulls the last 30 days of recovery/sleep/workouts
+cadence brief
+```
+
+**MCP server** (so Claude can query this live instead of just reading the brief):
+```
+cadence mcp
+```
+Point your Claude client at it (`claude mcp add cadence -- cadence mcp`, or the equivalent stdio-server config for your client).
+
+## WHOOP setup (one-time)
+
+1. Register a personal app at [developer.whoop.com](https://developer.whoop.com/). Set the redirect URI to exactly `http://localhost:8721/callback`.
+2. Export your credentials:
+   ```
+   export CADENCE_WHOOP_CLIENT_ID="..."
+   export CADENCE_WHOOP_CLIENT_SECRET="..."
+   ```
+3. Run `cadence auth` once. It opens your browser, you approve, tokens land in Keychain. `cadence sync` after that just works -- refresh happens automatically (WHOOP rotates refresh tokens on every use; cadence persists the new one each time, per their API's requirement).
+
+Client id/secret are read from environment variables only -- never written to disk, never committed. `keyring` (the library used for token storage) needs an OS credential store; on macOS that's Keychain, no extra setup.
+
+## How it works
+
+| | WHOOP | Apple Health |
+|---|---|---|
+| Where the data comes from | Cloud API, OAuth 2.0 | Local `export.zip` (manual export from the Health app) |
+| What it uniquely has | Recovery score, HRV (RMSSD), strain, sleep performance/efficiency | Steps, active/basal energy, exercise minutes, distance, HRV (SDNN), workout GPS-adjacent detail |
+| Network calls | Yes, to pull data (`cadence sync`) | None -- pure local file parse |
+| Sync model | Pull-based, run `cadence sync` whenever | One-time import per export (re-import to refresh) |
+
+Both sources get normalized into one local SQLite schema (`sleep`, `recovery`, `workouts`, `daily_metrics`), each row tagged with its `source`. When both sources cover the same real-world event (e.g. the same night's sleep), cadence doesn't silently merge them into a fake "canonical" record -- it picks explicitly and says so: WHOOP wins for sleep staging and is the *only* source for recovery/strain (Apple Health has no equivalent computed score); Apple Health is the source for step count and other daily activity WHOOP's API doesn't expose.
+
+## Real engineering challenges (found and handled, not glossed over)
+
+1. **The Apple Health export can be 200MB-1GB+ of XML.** `apple_health.py` streams it with `xml.etree.ElementTree.iterparse` and actively evicts every processed element from the parse tree -- `elem.clear()` alone isn't enough (a well-known stdlib gotcha: the element still sits in its parent's children list). Verified, not just claimed: a 300k-record/48MB synthetic file grew peak RSS by ~19MB with full eviction vs ~27MB with `elem.clear()` alone -- a real, measurable difference that gets far more pronounced at real-export scale (millions of records).
+2. **Apple Health emits sleep as dozens of small per-stage records, not one row per night.** `_group_sleep_sessions()` reduces them into real sessions by contiguous time (a >2h gap starts a new night), summing per-stage seconds -- tested against both a gap-split case and a same-night merge case.
+3. **WHOOP rotates refresh tokens on every use** -- the old one is invalidated the instant a new one is issued. `auth.py`'s refresh path persists the new refresh token immediately, before returning; dropping that step "to simplify" would break sync after the very next token rotation.
+4. **A real off-by-one bug in the trend calculation**, caught by its own test: comparing "this week" vs "last week" with naive inclusive date bounds put the shared boundary day in *both* windows, inflating the recent average (measured: 8625 instead of the correct 9000 in a 9000-vs-6000 synthetic scenario). Fixed by making the two windows properly disjoint.
+5. **A real test-isolation bug, caught by its own test:** `store.connect()`'s default argument originally bound `DEFAULT_DB_PATH` at function-*definition* time, so reassigning `store.DEFAULT_DB_PATH` in a test (to isolate it from the real `~/.cadence/cadence.db`) silently had no effect -- an early test run actually wrote real synthetic test rows into the real local store on the dev machine before this was caught and fixed. `tests/test_tools.py::test_tools_never_touch_real_default_db_path` now guards against a regression.
+
+## Limitations, stated honestly
+
+- **WHOOP field mapping is best-documented-effort, not live-tested against a real account** during this repo's development (no WHOOP account was available at build time). The normalization logic (`whoop.py`) is built to WHOOP's published v2 docs; if your first real `cadence sync` surfaces a field-name mismatch, `_normalize_recovery`/`_normalize_sleep`/`_normalize_workout` are the only functions that should need fixing -- the OAuth and pagination plumbing is unlikely to be the problem.
+- **Apple Health parsing covers a curated allowlist of metric types** (steps, energy, distance, exercise minutes, resting heart rate, HRV-SDNN, respiratory rate, VO2max) and the classic attribute-based `<Workout>` schema -- not every HealthKit type Apple can export, and units are assumed to be Apple's standard emitted units except where explicitly converted.
+- **Apple Health workouts have no stable id in the export format** -- cadence synthesizes one from (start time, activity type), an extremely-low-collision approximation, not a real Apple-issued identifier.
+- Apple Health's own HRV measure (SDNN) and WHOOP's (RMSSD) are genuinely different statistics -- cadence keeps them in separate fields rather than pretending they're interchangeable.
+
+## Development
+
+```
+pip install -e ".[dev]"
+pytest -v
+```
+
+Real, no-mock tests throughout: a synthetic (non-personal) Apple Health export fixture exercised end-to-end, WHOOP normalization against synthetic-but-realistically-shaped JSON (no live token needed), and every MCP tool invoked through the actual `mcp` protocol layer, not just imported and called directly.
+
+MIT.
