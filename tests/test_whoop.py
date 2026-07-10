@@ -4,7 +4,19 @@ this portfolio's "no live credentials in CI" constraint. See whoop.py's
 module docstring for why these fixtures are best-documented-effort rather
 than captured-from-a-real-account."""
 
+from datetime import date
+
 from cadence import store, whoop
+
+
+def test_iso_datetime_produces_full_datetime_not_bare_date():
+    """Regression test for a real bug found against a live WHOOP account:
+    a bare date string in the start/end query params silently 404s --
+    WHOOP requires a full ISO8601 datetime. See whoop.py's module
+    docstring for the full story."""
+    result = whoop._iso_datetime(date(2026, 6, 10))
+    assert result == "2026-06-10T00:00:00.000Z"
+    assert "T" in result and result.endswith("Z")
 
 
 def test_normalize_recovery():
@@ -67,6 +79,7 @@ def test_normalize_workout_converts_kilojoule_to_kcal():
         "start": "2026-07-09T18:00:00.000Z",
         "end": "2026-07-09T18:32:00.000Z",
         "sport_id": 1,
+        "sport_name": "running",
         "score_state": "SCORED",
         "score": {
             "strain": 12.4,
@@ -80,6 +93,20 @@ def test_normalize_workout_converts_kilojoule_to_kcal():
     assert abs(normalized["calories"] - (1297.0 * 0.239006)) < 0.01
     assert normalized["strain"] == 12.4
     assert normalized["distance_meters"] == 4023.36
+
+
+def test_normalize_workout_prefers_sport_name_over_sport_id():
+    workout = {"id": "w1", "start": "2026-07-09T18:00:00.000Z", "end": "2026-07-09T18:32:00.000Z",
+               "sport_id": 42, "sport_name": "weightlifting", "score_state": "SCORED", "score": {}}
+    normalized = whoop._normalize_workout(workout)
+    assert normalized["activity_type"] == "weightlifting"
+
+
+def test_normalize_workout_falls_back_to_sport_id_when_name_missing():
+    workout = {"id": "w2", "start": "2026-07-09T18:00:00.000Z", "end": "2026-07-09T18:32:00.000Z",
+               "sport_id": 42, "score_state": "SCORED", "score": {}}
+    normalized = whoop._normalize_workout(workout)
+    assert normalized["activity_type"] == "whoop_sport_42"
 
 
 def test_normalized_recovery_round_trips_through_store(isolated_db):

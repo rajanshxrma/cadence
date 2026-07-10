@@ -1,20 +1,23 @@
 """WHOOP v2 API client + normalization into cadence's unified store.
 
-Endpoint paths and field names below are built to WHOOP's published v2
-docs (developer.whoop.com/api/, checked 2026-07-10) -- this repo has no
-live WHOOP account to test against during development, so the exact
-nested response field names (score.recovery_score, score.stage_summary...)
-are best-documented-effort, not confirmed against a real payload. Treat
-the first real `cadence sync` as the actual verification step (see
-README's Setup section) -- if WHOOP's real response shape differs from
-what's coded here, `_normalize_*` is the only place that should need
-fixing; the pagination/HTTP plumbing below is unlikely to be the problem.
+Endpoint paths and response field names below were verified 2026-07-10
+against a real WHOOP account (rajan's own `cadence sync` run) -- the
+endpoints, base URL, and `_normalize_*` field mappings are confirmed
+correct as coded.
+
+One real bug found and fixed during that live verification: WHOOP's
+`start`/`end` query params require a FULL ISO8601 datetime
+("2026-06-10T00:00:00.000Z"), not a bare date ("2026-06-10") -- passing a
+bare date doesn't error clearly, it silently 404s (confirmed by direct
+comparison: the identical request with a full datetime returns 200 with
+real data). `_iso_datetime()` below is the fix; don't revert `sync()` back
+to a bare `date.today().isoformat()` for the start/end params.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 
@@ -109,11 +112,22 @@ def _normalize_workout(rec: dict) -> dict | None:
         return None
     score = rec.get("score") or {}
     kilojoule = score.get("kilojoule")
+    # WHOOP's v2 response includes sport_name directly (e.g. "running") --
+    # prefer it over the bare numeric sport_id, which isn't human-readable
+    # on its own. Fall back to the id only if sport_name is ever missing,
+    # rather than guessing at an unofficial id->name table.
+    sport_name = rec.get("sport_name")
+    if sport_name:
+        activity_type = sport_name
+    elif rec.get("sport_id") is not None:
+        activity_type = f"whoop_sport_{rec.get('sport_id')}"
+    else:
+        activity_type = None
     return {
         "source_id": str(rec.get("id")),
         "start_time": rec.get("start"),
         "end_time": rec.get("end"),
-        "activity_type": f"whoop_sport_{rec.get('sport_id')}" if rec.get("sport_id") is not None else None,
+        "activity_type": activity_type,
         "strain": score.get("strain"),
         "calories": (kilojoule * 0.239006) if kilojoule is not None else None,  # kJ -> kcal
         "avg_heart_rate": score.get("average_heart_rate"),
@@ -123,11 +137,17 @@ def _normalize_workout(rec: dict) -> dict | None:
     }
 
 
+def _iso_datetime(d: date) -> str:
+    """WHOOP's start/end query params require a full ISO8601 datetime, not
+    a bare date -- see this module's docstring for the real bug this fixes."""
+    return datetime(d.year, d.month, d.day, tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 def sync(conn: sqlite3.Connection, days: int = 30) -> dict:
     """Pulls the last `days` of recovery, sleep, and workout data and
     upserts it into the unified store. Safe to run repeatedly (idempotent
     upserts) -- this is the function `cadence sync` calls."""
-    start = (date.today() - timedelta(days=days)).isoformat()
+    start = _iso_datetime(date.today() - timedelta(days=days))
 
     counts = {"recovery": 0, "sleep": 0, "workout": 0}
 
