@@ -99,10 +99,27 @@ def generate_digest(conn: sqlite3.Connection) -> str:
     return "\n".join(lines)
 
 
-def write_digest(conn: sqlite3.Connection, ai_brain_path: Path = DEFAULT_AI_BRAIN_PATH) -> Path:
+def write_digest(conn: sqlite3.Connection, ai_brain_path: Path = DEFAULT_AI_BRAIN_PATH, narrate: bool = False) -> Path:
     """Writes today's digest to ai_brain_path/digests/cadence/<date>.md.
-    Pure file write -- does not commit or push (see commit_and_push_digest)."""
+    Pure file write -- does not commit or push (see commit_and_push_digest).
+
+    narrate=True attempts on-device narration (see narrate.py) and
+    inserts it after the title if generation succeeds. If it's
+    unavailable for any reason, the digest is written exactly as it
+    always was -- narration is a bonus layer, not a dependency -- with a
+    one-line, honest note that it was requested but unavailable this run
+    (only shown when narrate=True was actually passed, so digests that
+    never asked for narration stay clean)."""
     content = generate_digest(conn)
+    if narrate:
+        from cadence import narrate as narrate_module
+
+        narration = narrate_module.narrate_digest(content)
+        if narration:
+            content = narrate_module.insert_narration(content, narration)
+        else:
+            content += "\n\n_(On-device narration was requested but unavailable this run.)_"
+
     out_dir = ai_brain_path / "digests" / "cadence"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{date.today().isoformat()}.md"

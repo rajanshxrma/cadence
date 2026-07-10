@@ -57,6 +57,10 @@ def main() -> None:
     digest_parser.add_argument(
         "--no-commit", action="store_true", help="Write the digest file only -- skip the ai-brain git commit/push"
     )
+    digest_parser.add_argument(
+        "--narrate", action="store_true",
+        help="Attempt on-device narration (requires `pip install cadence[narrate]`); falls back to the plain digest if unavailable",
+    )
 
     mirror_parser = subparsers.add_parser(
         "mirror", help="Correlate git commit activity, Claude usage, and health -- point it at your own repos via `cadence config`"
@@ -151,7 +155,7 @@ def main() -> None:
     elif args.command == "digest":
         conn = store.connect()
         try:
-            path = digest.write_digest(conn)
+            path = digest.write_digest(conn, narrate=args.narrate)
             print(f"Wrote {path}")
             if not args.no_commit:
                 digest.commit_and_push_digest(path)

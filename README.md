@@ -95,6 +95,16 @@ cadence mirror                                     # commit-hour rhythm + observ
 
 MCP tools: `get_developer_rhythm()`, `get_body_code_correlations()`.
 
+## On-device narration (v0.5.0) -- the portfolio loop closes
+
+`cadence digest --narrate` turns the structured weekly digest into 2-3 plain-spoken paragraphs, generated entirely on-device via [langchain-apple-foundation-models](https://github.com/rajanshxrma/langchain-apple-foundation-models) -- the very first repo in this whole body of work, now the insight engine for the last one. Zero cloud, zero cost, `pip install cadence[narrate]` (optional -- cadence never depends on Apple Intelligence to work).
+
+```
+cadence digest --narrate --no-commit   # try it without touching ai-brain
+```
+
+**A real hallucination, found and fixed live, not glossed over:** the first working prompt produced a real run where the digest's own baseline section plainly showed real numbers (recovery score 72.7±21.3%, n=23) and the model still wrote "there isn't enough data to compare your recovery score to your 30-day baseline" -- flatly contradicting its own input. Same bug class already documented in [lantern](https://github.com/rajanshxrma/lantern)'s README. Fixed by making the instructions explicit about what "not enough data" is allowed to mean (only when that literal phrase appears in the input); verified across 3 consecutive real generations post-fix with zero hallucinated claims and every number reproduced verbatim. Not proof it can never recur -- prompting alone never fully eliminates hallucination -- which is exactly why the narration is inserted ABOVE the deterministic structured digest, never replacing it: the real numbers are always sitting right there to cross-check against.
+
 ## How it works
 
 | | WHOOP | Apple Health |
