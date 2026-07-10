@@ -52,6 +52,26 @@ def test_get_sleep_tool():
     assert result[0]["source"] == "whoop"
 
 
+def test_get_sleep_tool_dedupes_same_night_across_sources():
+    _seed_some_data()  # seeds a whoop sleep starting 8h ago
+    conn = store.connect()
+    now = datetime.now(timezone.utc)
+    # An apple_health row for the same night -- must be dropped by default.
+    store.upsert_sleep(
+        conn, "apple_health", "a1", start_time=(now - timedelta(hours=7, minutes=45)).isoformat(),
+        end_time=now.isoformat(), duration_seconds=24000,
+    )
+    conn.commit()
+    conn.close()
+
+    deduped = tools.get_sleep(days=7)
+    assert len(deduped) == 1
+    assert deduped[0]["source"] == "whoop"
+
+    raw = tools.get_sleep(days=7, dedupe=False)
+    assert len(raw) == 2
+
+
 def test_get_recovery_tool():
     _seed_some_data()
     result = tools.get_recovery(days=7)

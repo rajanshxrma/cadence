@@ -75,12 +75,17 @@ def test_health_context_prefers_whoop_sleep_for_same_night(isolated_db):
 
 
 def test_trend_computes_delta_percent(isolated_db):
-    now = datetime.now(timezone.utc)
-    for i in range(7):
-        d = (now - timedelta(days=i)).date().isoformat()
+    # Windows are complete days ending at YESTERDAY (today is excluded as
+    # an incomplete day -- see _trend's docstring): recent = days 1-7 ago,
+    # prior = days 8-14 ago.
+    from datetime import date
+
+    today = date.today()
+    for i in range(1, 8):
+        d = (today - timedelta(days=i)).isoformat()
         store.upsert_daily_metric(isolated_db, "apple_health", "step_count", d, 9000)
-    for i in range(7, 14):
-        d = (now - timedelta(days=i)).date().isoformat()
+    for i in range(8, 15):
+        d = (today - timedelta(days=i)).isoformat()
         store.upsert_daily_metric(isolated_db, "apple_health", "step_count", d, 6000)
     isolated_db.commit()
 
@@ -90,5 +95,51 @@ def test_trend_computes_delta_percent(isolated_db):
     assert abs(result["delta_percent"] - 50.0) < 0.01
 
 
+def test_trend_excludes_today_partial_day(isolated_db):
+    """Regression test for a real bug found against live data: today is an
+    incomplete day, and counting its partial value as a full day drags the
+    recent average down (first live run reported steps 'down 56%', partly
+    an artifact of a 3am run). Today's value must not affect the trend."""
+    from datetime import date
+
+    today = date.today()
+    for i in range(1, 15):
+        d = (today - timedelta(days=i)).isoformat()
+        store.upsert_daily_metric(isolated_db, "apple_health", "step_count", d, 9000)
+    # A tiny partial-day value for today -- must be ignored entirely.
+    store.upsert_daily_metric(isolated_db, "apple_health", "step_count", today.isoformat(), 12)
+    isolated_db.commit()
+
+    result = brief._trend(isolated_db, "step_count", window_days=7)
+    assert result["recent_avg"] == 9000  # unaffected by today's 12 steps
+    assert result["delta_percent"] == 0.0
+
+
 def test_trend_returns_none_with_no_data(isolated_db):
     assert brief._trend(isolated_db, "step_count") is None
+
+
+def test_dedupe_sleep_rows_drops_apple_health_same_night(isolated_db):
+    now = datetime.now(timezone.utc)
+    rows = [
+        {"source": "whoop", "start_time": (now - timedelta(hours=8)).isoformat()},
+        {"source": "apple_health", "start_time": (now - timedelta(hours=7, minutes=30)).isoformat()},
+        {"source": "apple_health", "start_time": (now - timedelta(days=3)).isoformat()},
+    ]
+    deduped = brief.dedupe_sleep_rows(rows)
+    # Same-night apple_health row dropped; the apple_health-only night 3
+    # days ago (no whoop coverage) survives.
+    assert len(deduped) == 2
+    assert {r["source"] for r in deduped} == {"whoop", "apple_health"}
+    assert all(
+        not (r["source"] == "apple_health" and "hours=7" in str(r)) for r in deduped
+    )
+
+
+def test_dedupe_sleep_rows_keeps_everything_when_no_whoop(isolated_db):
+    now = datetime.now(timezone.utc)
+    rows = [
+        {"source": "apple_health", "start_time": (now - timedelta(hours=8)).isoformat()},
+        {"source": "apple_health", "start_time": (now - timedelta(days=1, hours=8)).isoformat()},
+    ]
+    assert brief.dedupe_sleep_rows(rows) == rows

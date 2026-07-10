@@ -48,6 +48,25 @@ def _latest_sleep(conn: sqlite3.Connection, lookback_days: int = 3) -> tuple[dic
     return None, None
 
 
+def dedupe_sleep_rows(rows: list[dict]) -> list[dict]:
+    """Drops Apple Health sleep rows that cover the same night as a WHOOP
+    row (start times within _SLEEP_SAME_NIGHT_WINDOW of each other) --
+    WHOOP wins per the precedence rule in this module's docstring. Without
+    this, a consumer summing durations across the raw combined rows would
+    double-count every night both sources recorded. Used by the MCP
+    get_sleep tool; brief's own _latest_sleep applies the same rule for
+    just the latest night."""
+    whoop_starts = [_parse_iso(r["start_time"]) for r in rows if r["source"] == "whoop"]
+    out = []
+    for row in rows:
+        if row["source"] == "apple_health":
+            row_start = _parse_iso(row["start_time"])
+            if any(abs(row_start - w) < _SLEEP_SAME_NIGHT_WINDOW for w in whoop_starts):
+                continue
+        out.append(row)
+    return out
+
+
 def _latest_recovery(conn: sqlite3.Connection, lookback_days: int = 3) -> dict | None:
     start = (date.today() - timedelta(days=lookback_days)).isoformat()
     end = (date.today() + timedelta(days=1)).isoformat()
@@ -81,20 +100,25 @@ def _trend(conn: sqlite3.Connection, metric_name: str, window_days: int = 7) -> 
     against the `window_days` before that -- used for e.g. "steps up/down
     X% vs last week." Returns None if there's no recent data at all.
 
-    Window boundaries are inclusive-inclusive on both ends (get_daily_metric
-    filters `date >= start AND date <= end`), so the two windows must each
-    span exactly `window_days` distinct dates with NO shared boundary date
-    -- otherwise one day gets double-counted (in both windows) or
-    misclassified (counted as "recent" when it's really "prior"). A real
-    version of this bug shipped once: naively using `today - window_days`
-    as both the recent window's start AND the prior window's end put that
-    one day in both windows, inflating the recent average. Caught by
-    `tests/test_brief.py::test_trend_computes_delta_percent`."""
-    today = date.today()
-    recent_start = (today - timedelta(days=window_days - 1)).isoformat()
-    recent_end = today.isoformat()
-    prior_start = (today - timedelta(days=window_days * 2 - 1)).isoformat()
-    prior_end = (today - timedelta(days=window_days)).isoformat()
+    Two real bugs have shipped in this function's window math -- both are
+    documented here so neither regresses. (1) Boundary overlap: windows are
+    inclusive-inclusive on both ends (get_daily_metric filters
+    `date >= start AND date <= end`), so the two windows must span disjoint
+    date sets -- naively using `today - window_days` as both the recent
+    start and the prior end put that day in both windows. Caught by
+    `tests/test_brief.py::test_trend_computes_delta_percent`. (2) Partial-
+    day bias: the recent window originally included *today*, an incomplete
+    day -- a brief run mid-morning counted a few hundred steps as a full
+    day, dragging the weekly average down hard. Found against real data,
+    not synthetic: the first live run on a real Apple Health import
+    reported steps "down 56% vs the week before," partly an artifact of a
+    3am run counting that morning as a whole day. Both windows now cover
+    complete days only, ending at yesterday."""
+    yesterday = date.today() - timedelta(days=1)
+    recent_start = (yesterday - timedelta(days=window_days - 1)).isoformat()
+    recent_end = yesterday.isoformat()
+    prior_start = (yesterday - timedelta(days=window_days * 2 - 1)).isoformat()
+    prior_end = (yesterday - timedelta(days=window_days)).isoformat()
 
     recent = [r["value"] for r in store.get_daily_metric(conn, metric_name, recent_start, recent_end)]
     prior = [r["value"] for r in store.get_daily_metric(conn, metric_name, prior_start, prior_end)]

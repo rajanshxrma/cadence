@@ -30,16 +30,20 @@ def health_context() -> str:
         conn.close()
 
 
-def get_sleep(days: int = 7) -> list[dict]:
-    """Returns raw sleep session records from the last `days` days, newest
+def get_sleep(days: int = 7, dedupe: bool = True) -> list[dict]:
+    """Returns sleep session records from the last `days` days, newest
     first, across both WHOOP and Apple Health (each row's `source` field
-    says which). Use this for sleep detail beyond what health_context()
-    summarizes -- e.g. a specific night's stage breakdown."""
+    says which). By default, nights covered by both sources return only
+    the WHOOP row (it wins the same-night precedence rule) so durations
+    can be summed without double-counting; pass dedupe=False to get every
+    raw row from both sources. Use this for sleep detail beyond what
+    health_context() summarizes -- e.g. a specific night's stage breakdown."""
     conn = store.connect()
     try:
         start = _days_ago(days)
         end = _today_plus_one()
-        return [dict(r) for r in store.get_sleep(conn, start, end)]
+        rows = [dict(r) for r in store.get_sleep(conn, start, end)]
+        return brief.dedupe_sleep_rows(rows) if dedupe else rows
     finally:
         conn.close()
 
