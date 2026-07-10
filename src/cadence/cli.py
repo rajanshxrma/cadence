@@ -1,11 +1,13 @@
 """CLI entrypoint: `cadence auth`, `cadence sync`, `cadence import-apple-health <path>`,
-`cadence brief`, `cadence baseline`, `cadence hook`, `cadence digest`, `cadence mcp`."""
+`cadence brief`, `cadence baseline`, `cadence hook`, `cadence digest`, `cadence mirror`,
+`cadence config`, `cadence mcp`."""
 
 import argparse
+import json
 import subprocess
 import sys
 
-from cadence import auth, baselines, brief, digest, store, whoop
+from cadence import auth, baselines, brief, config as config_module, correlate, digest, store, whoop
 from cadence import apple_health as apple_health_module
 
 
@@ -55,6 +57,19 @@ def main() -> None:
     digest_parser.add_argument(
         "--no-commit", action="store_true", help="Write the digest file only -- skip the ai-brain git commit/push"
     )
+
+    mirror_parser = subparsers.add_parser(
+        "mirror", help="Correlate git commit activity, Claude usage, and health -- point it at your own repos via `cadence config`"
+    )
+    mirror_parser.add_argument("--window-days", type=int, default=correlate.DEFAULT_WINDOW_DAYS)
+
+    config_parser = subparsers.add_parser("config", help="Manage personal config for `cadence mirror` (~/.cadence/config.json)")
+    config_subparsers = config_parser.add_subparsers(dest="config_command", required=True)
+    config_subparsers.add_parser("list", help="Print the current config")
+    add_repo_parser = config_subparsers.add_parser("add-repo", help="Add a git repo path for `cadence mirror` to analyze")
+    add_repo_parser.add_argument("path")
+    remove_repo_parser = config_subparsers.add_parser("remove-repo", help="Remove a git repo path")
+    remove_repo_parser.add_argument("path")
 
     subparsers.add_parser("mcp", help="Run the MCP server (stdio)")
 
@@ -143,6 +158,45 @@ def main() -> None:
                 print("Committed and pushed to ai-brain.")
         finally:
             conn.close()
+
+    elif args.command == "mirror":
+        cfg = config_module.load_config()
+        repo_paths = cfg.get("repo_paths", [])
+        usage_path = cfg.get("usage_history_path", str(config_module.DEFAULT_USAGE_HISTORY_PATH))
+        if not repo_paths:
+            print("No repos configured -- run `cadence config add-repo <path>` first.")
+        else:
+            print(f"Analyzing {len(repo_paths)} repo(s) over the last {args.window_days} days...\n")
+            histogram = correlate.commit_hour_histogram(repo_paths, args.window_days)
+            if histogram:
+                total = sum(histogram.values())
+                late_night = sum(c for h, c in histogram.items() if h < 6)
+                print(f"Commit rhythm: {total} commits, {late_night} ({late_night / total * 100:.0f}%) between 00:00-05:59.")
+            else:
+                print("No commits found in the configured repos within this window.")
+
+            conn = store.connect()
+            try:
+                for result in (
+                    correlate.late_night_cost(conn, repo_paths, args.window_days),
+                    correlate.sleep_to_output(conn, repo_paths, args.window_days),
+                    correlate.usage_strain_coupling(conn, usage_path, args.window_days),
+                ):
+                    if result is not None:
+                        print("\n" + correlate.format_correlation(result))
+            finally:
+                conn.close()
+
+    elif args.command == "config":
+        if args.config_command == "list":
+            cfg = config_module.load_config()
+            print(json.dumps(cfg, indent=2))
+        elif args.config_command == "add-repo":
+            cfg = config_module.add_repo(args.path)
+            print(f"Repos configured: {cfg['repo_paths']}")
+        elif args.config_command == "remove-repo":
+            cfg = config_module.remove_repo(args.path)
+            print(f"Repos configured: {cfg['repo_paths']}")
 
     elif args.command == "mcp":
         from cadence.server import main as run_server
