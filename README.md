@@ -36,13 +36,18 @@ Point your Claude client at it (`claude mcp add cadence -- cadence mcp`, or the 
 
 ## WHOOP setup (one-time)
 
-1. Register a personal app at [developer.whoop.com](https://developer.whoop.com/). Set the redirect URI to exactly `http://localhost:8721/callback`.
-2. Export your credentials:
+1. Register a personal app at [developer.whoop.com](https://developer.whoop.com/) (sign in with your normal WHOOP account, create a Team if prompted, then create an App). Fill in:
+   - **Privacy Policy**: a real link is required -- `https://github.com/<your-fork>/cadence#the-honest-privacy-story` (this section) is a reasonable choice for a personal-use app.
+   - **Redirect URL**: must exactly match `cadence.auth.REDIRECT_URI` (`https://github.com/rajanshxrma/cadence` by default). WHOOP's own form only accepts `https://` or a custom URL scheme -- a plain `http://localhost` redirect is rejected, which is why `cadence auth` uses a copy-paste flow instead of a local callback server (see `auth.py`'s module docstring).
+   - **Scopes**: check all six data scopes (`read:recovery`, `read:cycles`, `read:sleep`, `read:workout`, `read:profile`, `read:body_measurement`). There's no `offline` checkbox on the form -- that scope is requested dynamically in the actual authorization request, not a per-app setting.
+   - **Webhooks**: leave empty -- cadence is pull-based (`cadence sync`), no webhook receiver.
+   - Apps work immediately for up to 10 WHOOP accounts in dev status -- no approval needed for personal use.
+2. Export your credentials (shown once on the app's page after creation -- copy both immediately):
    ```
    export CADENCE_WHOOP_CLIENT_ID="..."
    export CADENCE_WHOOP_CLIENT_SECRET="..."
    ```
-3. Run `cadence auth` once. It opens your browser, you approve, tokens land in Keychain. `cadence sync` after that just works -- refresh happens automatically (WHOOP rotates refresh tokens on every use; cadence persists the new one each time, per their API's requirement).
+3. Run `cadence auth`. It opens your browser; after you approve, WHOOP redirects there with a code in the URL -- copy the full address-bar URL and paste it back into the terminal when prompted. Tokens land in Keychain. `cadence sync` after that just works -- refresh happens automatically (WHOOP rotates refresh tokens on every use; cadence persists the new one each time, per their API's requirement).
 
 Client id/secret are read from environment variables only -- never written to disk, never committed. `keyring` (the library used for token storage) needs an OS credential store; on macOS that's Keychain, no extra setup.
 
