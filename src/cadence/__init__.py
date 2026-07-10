@@ -6,4 +6,4 @@ command. See README.md for the honest privacy story: WHOOP data necessarily
 travels over its own API, but once pulled, everything lives only on this
 machine -- cadence never re-uploads or re-shares it."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

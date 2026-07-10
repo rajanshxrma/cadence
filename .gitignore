@@ -10,9 +10,10 @@ dist/
 .DS_Store
 uv.lock
 
-# Real personal health data and credentials must never enter this repo --
-# the real store lives outside the repo at ~/.cadence/, this is a second
-# safeguard in case something ever gets created locally by accident.
+# Real personal health data, credentials, and personal config must never
+# enter this repo -- the real versions all live outside the repo at
+# ~/.cadence/, this is a second safeguard in case something ever gets
+# created locally by accident.
 *.db
 *.sqlite
 *.sqlite3
@@ -22,3 +23,4 @@ export.xml
 .env
 *.token
 client_secret*
+config.json

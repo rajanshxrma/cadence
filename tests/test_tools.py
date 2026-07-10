@@ -1,18 +1,26 @@
 """Real tests for tools/__init__.py -- calls each REGISTRY function for
 real (through the actual store.connect() default-path code path, not a
-passed-in connection), with store.DEFAULT_DB_PATH monkeypatched to an
-isolated tmp path so these never touch the real ~/.cadence/cadence.db."""
+passed-in connection), with store.DEFAULT_DB_PATH and config.DEFAULT_CONFIG_PATH
+monkeypatched to isolated tmp paths so these never touch the real
+~/.cadence/cadence.db or ~/.cadence/config.json."""
 
+import subprocess
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from cadence import config as config_module
 from cadence import store, tools
 
 
 @pytest.fixture(autouse=True)
 def _isolate_default_db(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "DEFAULT_DB_PATH", tmp_path / "isolated-cadence.db")
+    monkeypatch.setattr(config_module, "DEFAULT_CONFIG_PATH", tmp_path / "isolated-config.json")
+    # Must also isolate this -- load_config()'s fallback dict points here,
+    # and without isolating it a test with no config file would silently
+    # read the REAL ~/.claude/usage-history.jsonl on this machine.
+    monkeypatch.setattr(config_module, "DEFAULT_USAGE_HISTORY_PATH", tmp_path / "no-usage-history.jsonl")
 
 
 def _seed_some_data():
@@ -35,7 +43,7 @@ def _seed_some_data():
 def test_registry_contains_all_expected_tools():
     expected = {
         "health_context", "get_sleep", "get_recovery", "get_workouts", "get_daily_metric",
-        "get_trends", "get_baselines", "get_anomalies",
+        "get_trends", "get_baselines", "get_anomalies", "get_developer_rhythm", "get_body_code_correlations",
     }
     assert set(tools.REGISTRY.keys()) == expected
 
@@ -148,3 +156,47 @@ def test_tools_never_touch_real_default_db_path(tmp_path):
     ~/.cadence/cadence.db, which must never happen in a test run."""
     assert store.DEFAULT_DB_PATH == tmp_path / "isolated-cadence.db"
     assert "Downloads/cadence" not in str(store.DEFAULT_DB_PATH)
+
+
+def _make_repo_with_commits(tmp_path, name: str, hours: list[int]):
+    import os
+
+    repo = tmp_path / name
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True, capture_output=True)
+    now = datetime.now()
+    for i, hour in enumerate(hours):
+        (repo / f"f{i}.txt").write_text(str(i))
+        env = os.environ.copy()
+        iso = now.replace(hour=hour, minute=0).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        env["GIT_AUTHOR_DATE"] = iso
+        env["GIT_COMMITTER_DATE"] = iso
+        subprocess.run(["git", "add", f"f{i}.txt"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", f"c{i}"], cwd=repo, check=True, capture_output=True, env=env)
+    return str(repo)
+
+
+def test_get_developer_rhythm_tool_no_repos_configured():
+    result = tools.get_developer_rhythm()
+    assert result["repo_paths_configured"] == 0
+    assert result["commit_hour_histogram"] == {}
+    assert result["late_night_share_percent"] is None
+
+
+def test_get_developer_rhythm_tool_with_real_repo(tmp_path):
+    repo = _make_repo_with_commits(tmp_path, "r1", [2, 2, 14])
+    config_module.add_repo(repo)
+
+    result = tools.get_developer_rhythm()
+    assert result["repo_paths_configured"] == 1
+    assert result["total_commits"] == 3
+    assert result["late_night_commits"] == 2
+    assert abs(result["late_night_share_percent"] - 66.67) < 0.1
+
+
+def test_get_body_code_correlations_tool_empty_with_no_config():
+    # No repos configured, no real usage-history file at the default path
+    # in this isolated test env -- must return an empty list, not crash.
+    assert tools.get_body_code_correlations() == []

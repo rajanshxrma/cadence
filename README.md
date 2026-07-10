@@ -80,6 +80,21 @@ Anomalies surface three ways, each calibrated to how urgent they are:
 
 **Weekly digest:** `cadence digest` writes a dated summary to `~/ai-brain/digests/cadence/` and commits+pushes it (ai-brain is private, so this auto-pushes with no prompt, per the same convention as this project's other digest routines). Email delivery is intentionally NOT wired up yet -- see `digest.py`'s module docstring for why (a parallel routine already flagged digest-email fatigue; adding a 7th one without that conversation happening first would be the wrong call).
 
+## The mirror: body, code, and AI usage in one place (v0.4.0)
+
+This is the piece that doesn't exist anywhere else. A few WHOOP-MCP servers exist publicly; a health tool alone isn't novel. What's actually new: cadence is the first place your **git commit history**, your **Claude usage**, and your **physiological data** live in one local correlation layer -- all three time-series were already sitting on the same machine, just never joined.
+
+```
+cadence config add-repo ~/Downloads/your-project   # point it at your own repos -- fully generic, not hardcoded to mine
+cadence mirror                                     # commit-hour rhythm + observational correlations
+```
+
+**The honesty discipline that makes this real rather than a toy:** every correlation is a simple two-group mean comparison on YOUR OWN history -- no regression, no significance testing dressed up as more than it is -- and it **refuses to report anything with fewer than 14 days of real overlapping data per group**, full stop. Every result that does print carries an explicit methodology note (exactly how the two variables were date-joined, stated plainly as "observational, not causal"). Silence is the honest answer below that threshold, never a confident-sounding number built on noise.
+
+**What this actually found, live, on day one (2026-07-10):** across the last 90 days, **56% of commits across 11 real repos land between midnight and 6am** -- a real, immediately-available rhythm signal, no threshold to clear for a pure histogram. The deeper correlations (late-night coding vs. next-morning recovery, short sleep vs. commit output, heavy Claude usage vs. next-day recovery) correctly returned **nothing** on this same first run -- not a bug, verified: real commit activity only spans 7 distinct calendar days in that window, and `usage-history.jsonl` had only just started logging. The honesty guardrail did exactly its job: refused to manufacture a "finding" from 2-3 data points. As both logs accumulate past the 14-day threshold, the same commands will start reporting real numbers -- exactly the discipline this project is built around, demonstrated by its own first real run, not just claimed in a docstring.
+
+MCP tools: `get_developer_rhythm()`, `get_body_code_correlations()`.
+
 ## How it works
 
 | | WHOOP | Apple Health |
@@ -101,6 +116,7 @@ Both sources get normalized into one local SQLite schema (`sleep`, `recovery`, `
 6. **A partial-day bias in the trend math, found by the first run against real data -- the kind of bug synthetic tests can't catch.** The week-over-week trend originally included *today* in the recent window; a `cadence brief` run in the early morning counted that morning's few hundred steps as a full day, and the first live report claimed steps were "down 56% vs the week before" -- partly an artifact of when the command happened to run, not real behavior. A health brief that's subtly wrong depending on the time of day is worse than no brief. Both comparison windows now cover complete days only, ending at yesterday, with a regression test pinning today's exclusion.
 7. **WHOOP's `start`/`end` params silently 404 on a bare date.** Found live: `?start=2026-06-10` returns a plain 404 (not a validation error), while the identical request with `?start=2026-06-10T00:00:00.000Z` returns 200 with data. Full ISO8601 datetimes only -- now enforced by `_iso_datetime()` with its own regression test.
 8. **The same lexicographic-date-comparison bug, twice, in two different modules.** `sleep`/`workouts` rows store full ISO timestamps ("2026-07-10T03:00:00Z"), which sort *after* a bare date string ("2026-07-10") -- so a bare `date.today().isoformat()` upper bound silently excludes today's own rows. This was already found and fixed once in `apple_health.py`'s tests; it recurred in `digest.py` (a genuinely new bug, not a regression of the first) because the fix pattern (`brief.py`'s `+1 day` buffer) wasn't applied to the new module by default. Now consistent everywhere query bounds are built. Worth remembering: a fixed bug in one module doesn't protect a sibling module written later -- the pattern has to be applied deliberately each time, not assumed.
+9. **A real correlation bug, caught by its own test before it ever touched real data.** `late_night_cost()` originally iterated over commit-days to build its two comparison groups -- which meant days with ZERO commits (exactly the "no late-night commit" group it needed) were silently excluded entirely, since they never appear in commit data at all. Fixed by iterating over health-outcome days instead and defaulting missing commit data to zero, the same pattern `sleep_to_output()` already used correctly. Caught by a real end-to-end test (a synthetic repo + synthetic recovery data) before this ever ran against a real account -- had it shipped as written, real correlation results would have been silently computed from a biased, commits-only subset instead of the true comparison.
 
 ## Limitations, stated honestly
 

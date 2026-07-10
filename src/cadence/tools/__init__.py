@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from cadence import baselines as baselines_module
 from cadence import brief, store
+from cadence import config as config_module
+from cadence import correlate as correlate_module
 
 
 def health_context() -> str:
@@ -137,6 +139,59 @@ def get_anomalies() -> list[dict]:
         conn.close()
 
 
+def get_developer_rhythm(window_days: int = 90) -> dict:
+    """Returns a commit-hour histogram (0-23, local time) across the git
+    repos configured via `cadence config add-repo`, plus the late-night
+    share (commits landing 00:00-05:59). Empty histogram means no repos
+    are configured yet, or no commits landed in the window -- distinguish
+    by checking whether repo_paths_configured is 0."""
+    cfg = config_module.load_config()
+    repo_paths = cfg.get("repo_paths", [])
+    histogram = correlate_module.commit_hour_histogram(repo_paths, window_days) if repo_paths else {}
+    total = sum(histogram.values())
+    late_night = sum(c for h, c in histogram.items() if h < 6)
+    return {
+        "repo_paths_configured": len(repo_paths),
+        "commit_hour_histogram": histogram,
+        "total_commits": total,
+        "late_night_commits": late_night,
+        "late_night_share_percent": (late_night / total * 100) if total else None,
+    }
+
+
+def get_body_code_correlations(window_days: int = 90) -> list[dict]:
+    """Returns observational correlations between rajan's sleep/recovery,
+    his commit activity (from configured repos), and his Claude usage
+    history -- e.g. "recovery score on days with a late-night commit vs.
+    without." Each result only appears if there's 14+ days of real
+    overlapping data for BOTH sides of the comparison (see correlate.py's
+    module docstring for the full honesty guardrail); an empty or short
+    list means there genuinely isn't enough history yet for one or more
+    comparisons, not that nothing correlates. Every result is explicitly
+    observational, not a causal claim -- see each result's "note" field."""
+    cfg = config_module.load_config()
+    repo_paths = cfg.get("repo_paths", [])
+    usage_path = cfg.get("usage_history_path", str(config_module.DEFAULT_USAGE_HISTORY_PATH))
+
+    conn = store.connect()
+    try:
+        results = [
+            correlate_module.late_night_cost(conn, repo_paths, window_days) if repo_paths else None,
+            correlate_module.sleep_to_output(conn, repo_paths, window_days) if repo_paths else None,
+            correlate_module.usage_strain_coupling(conn, usage_path, window_days),
+        ]
+        return [
+            {
+                "label": r.label, "group_a_label": r.group_a_label, "group_a_mean": r.group_a_mean,
+                "group_a_n": r.group_a_n, "group_b_label": r.group_b_label, "group_b_mean": r.group_b_mean,
+                "group_b_n": r.group_b_n, "delta": r.delta, "delta_percent": r.delta_percent, "note": r.note,
+            }
+            for r in results if r is not None
+        ]
+    finally:
+        conn.close()
+
+
 def _days_ago(days: int) -> str:
     from datetime import date, timedelta
 
@@ -158,4 +213,6 @@ REGISTRY = {
     "get_trends": get_trends,
     "get_baselines": get_baselines,
     "get_anomalies": get_anomalies,
+    "get_developer_rhythm": get_developer_rhythm,
+    "get_body_code_correlations": get_body_code_correlations,
 }
