@@ -80,29 +80,29 @@ Anomalies surface three ways, each calibrated to how urgent they are:
 - **A focused re-alert mid-day** -- if a NEW serious deviation (|z| >= 2.5) appears after the day's first session already happened (e.g. an 8pm sync lands something the 8am one didn't have), the hook fires again just for that -- a real new signal outranks the once-daily quota. Already-seen deviations never re-fire the same day.
 - **A macOS notification from the unattended sync job** for the serious tier specifically -- the one thing worth interrupting silence for.
 
-**Weekly digest:** `cadence digest` writes a dated summary to `~/ai-brain/digests/cadence/` and commits+pushes it (ai-brain is private, so this auto-pushes with no prompt, per the same convention as this project's other digest routines). Email delivery is intentionally NOT wired up yet -- see `digest.py`'s module docstring for why (a parallel routine already flagged digest-email fatigue; adding a 7th one without that conversation happening first would be the wrong call).
+**Weekly digest:** `cadence digest` writes a dated summary to a configurable directory and can optionally commit it to a notes/journal repo. Email delivery is intentionally not wired up -- see `digest.py`'s module docstring for the reasoning.
 
 ## The mirror: body, code, and AI usage in one place (v0.4.0)
 
 This is the piece that doesn't exist anywhere else. A few WHOOP-MCP servers exist publicly; a health tool alone isn't novel. What's actually new: cadence is the first place your **git commit history**, your **Claude usage**, and your **physiological data** live in one local correlation layer -- all three time-series were already sitting on the same machine, just never joined.
 
 ```
-cadence config add-repo ~/Downloads/your-project   # point it at your own repos -- fully generic, not hardcoded to mine
+cadence config add-repo ~/Downloads/your-project   # point it at your own repos -- fully generic
 cadence mirror                                     # commit-hour rhythm + observational correlations
 ```
 
 **The honesty discipline that makes this real rather than a toy:** every correlation is a simple two-group mean comparison on YOUR OWN history -- no regression, no significance testing dressed up as more than it is -- and it **refuses to report anything with fewer than 14 days of real overlapping data per group**, full stop. Every result that does print carries an explicit methodology note (exactly how the two variables were date-joined, stated plainly as "observational, not causal"). Silence is the honest answer below that threshold, never a confident-sounding number built on noise.
 
-**What this actually found, live, on day one (2026-07-10):** across the last 90 days, **56% of commits across 11 real repos land between midnight and 6am** -- a real, immediately-available rhythm signal, no threshold to clear for a pure histogram. The deeper correlations (late-night coding vs. next-morning recovery, short sleep vs. commit output, heavy Claude usage vs. next-day recovery) correctly returned **nothing** on this same first run -- not a bug, verified: real commit activity only spans 7 distinct calendar days in that window, and `usage-history.jsonl` had only just started logging. The honesty guardrail did exactly its job: refused to manufacture a "finding" from 2-3 data points. As both logs accumulate past the 14-day threshold, the same commands will start reporting real numbers -- exactly the discipline this project is built around, demonstrated by its own first real run, not just claimed in a docstring.
+**The honesty guardrail in practice:** the commit-hour histogram is available immediately (a pure histogram has no threshold to clear), but the deeper correlations (late-night coding vs. next-morning recovery, short sleep vs. commit output, heavy Claude usage vs. next-day recovery) return **nothing** until there are 14+ days of real overlapping data per group -- on a fresh setup they correctly report nothing rather than manufacture a "finding" from 2-3 data points, and start reporting real numbers only as the logs accumulate past that threshold.
 
 MCP tools: `get_developer_rhythm()`, `get_body_code_correlations()`.
 
-## On-device narration (v0.5.0) -- the portfolio loop closes
+## On-device narration (v0.5.0)
 
-`cadence digest --narrate` turns the structured weekly digest into 2-3 plain-spoken paragraphs, generated entirely on-device via [langchain-apple-foundation-models](https://github.com/rajanshxrma/langchain-apple-foundation-models) -- the very first repo in this whole body of work, now the insight engine for the last one. Zero cloud, zero cost, `pip install cadence[narrate]` (optional -- cadence never depends on Apple Intelligence to work).
+`cadence digest --narrate` turns the structured weekly digest into 2-3 plain-spoken paragraphs, generated entirely on-device via [langchain-apple-foundation-models](https://github.com/rajanshxrma/langchain-apple-foundation-models). Zero cloud, zero cost, `pip install cadence[narrate]` (optional -- cadence never depends on Apple Intelligence to work).
 
 ```
-cadence digest --narrate --no-commit   # try it without touching ai-brain
+cadence digest --narrate --no-commit   # try it without committing anything
 ```
 
 **A real hallucination, found and fixed live, not glossed over:** the first working prompt produced a real run where the digest's own baseline section plainly showed real numbers (recovery score 72.7±21.3%, n=23) and the model still wrote "there isn't enough data to compare your recovery score to your 30-day baseline" -- flatly contradicting its own input. Same bug class already documented in [lantern](https://github.com/rajanshxrma/lantern)'s README. Fixed by making the instructions explicit about what "not enough data" is allowed to mean (only when that literal phrase appears in the input); verified across 3 consecutive real generations post-fix with zero hallucinated claims and every number reproduced verbatim. Not proof it can never recur -- prompting alone never fully eliminates hallucination -- which is exactly why the narration is inserted ABOVE the deterministic structured digest, never replacing it: the real numbers are always sitting right there to cross-check against.
