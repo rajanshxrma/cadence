@@ -1,5 +1,7 @@
 # cadence
 
+[![CI](https://github.com/rajanshxrma/cadence/actions/workflows/ci.yml/badge.svg)](https://github.com/rajanshxrma/cadence/actions/workflows/ci.yml)
+
 A local-first health-context engine. Pulls WHOOP and Apple Health into one local store, and gives Claude real, current knowledge of how you're actually doing -- sleep, recovery, strain, workouts -- instead of working blind.
 
 ![demo](assets/demo.gif)
