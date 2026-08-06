@@ -3,8 +3,21 @@
 cadence's first-ever OAuth/credential code (no other repo in this
 portfolio talks to a networked, authenticated API) -- so this module also
 establishes the convention: real secrets (client id/secret, access token,
-refresh token) live ONLY in macOS Keychain via `keyring`, never on disk in
-plaintext, never in the repo, never logged.
+refresh token) live ONLY in macOS Keychain, never on disk in plaintext,
+never in the repo, never logged.
+
+Keychain access goes through the `security` CLI (see `_sec_get`/`_sec_set`
+below) rather than the `keyring` PyPI package. `keyring`'s macOS backend
+calls `SecItemCopyMatching` directly via ctypes from this process -- and an
+ad-hoc-signed Homebrew Python binary gets a hard authorization denial on
+that path (`-128 errSecAuthFailed`) with NO way to grant standing trust:
+`security set-generic-password-partition-list` and even
+`add-generic-password -A` (wildcard, no code-signature check) were both
+verified to leave it denied. `/usr/bin/security` itself, being an
+Apple-signed system tool, does not hit this wall and reads/writes the exact
+same items instantly -- confirmed directly (0.02s, clean success) against
+the real `cadence-whoop` items on 2026-08-01. Don't "simplify" this back to
+`keyring` -- that's reintroducing the exact bug this fixed.
 
 WHOOP's own app-registration form only accepts a redirect URL of the form
 `https://...` or a custom URL scheme (`whoop://...`) -- confirmed directly
@@ -39,12 +52,12 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import subprocess
 import time
 import urllib.parse
 import webbrowser
 
 import httpx
-import keyring
 
 AUTH_URL = "https://api.prod.whoop.com/oauth/oauth2/auth"
 TOKEN_URL = "https://api.prod.whoop.com/oauth/oauth2/token"
@@ -65,13 +78,44 @@ class AuthError(RuntimeError):
     exchange/refresh failure, or no stored tokens when one is required."""
 
 
+def _sec_get(account: str) -> str | None:
+    """Reads a Keychain item via the `security` CLI. Returns None if the
+    item doesn't exist; raises AuthError on any other failure (e.g. the
+    keychain itself is locked)."""
+    result = subprocess.run(
+        ["security", "find-generic-password", "-s", _KEYRING_SERVICE, "-a", account, "-w"],
+        capture_output=True, text=True,
+    )
+    if result.returncode == 44:  # errSecItemNotFound
+        return None
+    if result.returncode != 0:
+        raise AuthError(
+            f"Keychain denied access to cadence-whoop/{account}: {result.stderr.strip()}. "
+            "See README's Setup section for the `security add-generic-password -A` fix."
+        )
+    return result.stdout.rstrip("\n")
+
+
+def _sec_set(account: str, value: str) -> None:
+    """Writes a Keychain item via the `security` CLI, creating or
+    replacing it. `-A` grants access to any local application without a
+    prompt -- if this is ever dropped, `keyring`'s SecItemCopyMatching-denial
+    bug (see module docstring) resurfaces on the very next read."""
+    result = subprocess.run(
+        ["security", "add-generic-password", "-s", _KEYRING_SERVICE, "-a", account, "-w", value, "-U", "-A"],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise AuthError(f"Failed to store credential in Keychain (cadence-whoop/{account}): {result.stderr.strip()}")
+
+
 def _client_credentials() -> tuple[str, str]:
     """Keychain first, environment variables second. The Keychain copy
     exists so unattended contexts (the launchd auto-sync job) can refresh
     tokens without secrets ever sitting in a plaintext plist or shell
     profile -- run `cadence auth --store-client` once (with the env vars
     set) to persist them; see store_client_credentials()."""
-    raw = keyring.get_password(_KEYRING_SERVICE, _KEYRING_CLIENT_USER)
+    raw = _sec_get(_KEYRING_CLIENT_USER)
     if raw:
         stored = json.loads(raw)
         return stored["client_id"], stored["client_secret"]
@@ -101,10 +145,7 @@ def store_client_credentials() -> None:
             "the environment to store them -- export both, then rerun "
             "`cadence auth --store-client`."
         )
-    keyring.set_password(
-        _KEYRING_SERVICE, _KEYRING_CLIENT_USER,
-        json.dumps({"client_id": client_id, "client_secret": client_secret}),
-    )
+    _sec_set(_KEYRING_CLIENT_USER, json.dumps({"client_id": client_id, "client_secret": client_secret}))
     print("Client credentials stored in macOS Keychain -- the env vars are no longer needed.")
 
 
@@ -114,11 +155,11 @@ def _save_tokens(access_token: str, refresh_token: str, expires_in: int) -> None
         "refresh_token": refresh_token,
         "expires_at": time.time() + expires_in,
     }
-    keyring.set_password(_KEYRING_SERVICE, _KEYRING_USER, json.dumps(payload))
+    _sec_set(_KEYRING_USER, json.dumps(payload))
 
 
 def _load_tokens() -> dict | None:
-    raw = keyring.get_password(_KEYRING_SERVICE, _KEYRING_USER)
+    raw = _sec_get(_KEYRING_USER)
     return json.loads(raw) if raw else None
 
 
