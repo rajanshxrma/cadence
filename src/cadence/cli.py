@@ -6,9 +6,22 @@ import argparse
 import json
 import subprocess
 import sys
+import time
+
+import httpx
 
 from cadence import auth, baselines, brief, config as config_module, correlate, digest, store, whoop
 from cadence import apple_health as apple_health_module
+
+# The 08:00/20:00 launchd sync fires on a wall-clock timer, which sometimes
+# lands right at wake-from-sleep -- before the network interface has DNS,
+# `cadence.whoop.TOKEN_URL`'s refresh-token exchange fails with a bare
+# httpx.ConnectError ("nodename nor servname provided, or not known"; see
+# ~/.cadence/sync.err.log 2026-08-03/04). That's a transient network flap,
+# not an auth problem, so it shouldn't need `cadence auth` -- retry a few
+# times with a real gap before giving up.
+_SYNC_RETRY_ATTEMPTS = 3
+_SYNC_RETRY_DELAY_SECONDS = 60
 
 
 def _notify(title: str, message: str) -> None:
@@ -88,7 +101,15 @@ def main() -> None:
     elif args.command == "sync":
         conn = store.connect()
         try:
-            counts = whoop.sync(conn, days=args.days)
+            counts = None
+            for attempt in range(1, _SYNC_RETRY_ATTEMPTS + 1):
+                try:
+                    counts = whoop.sync(conn, days=args.days)
+                    break
+                except httpx.ConnectError:
+                    if attempt == _SYNC_RETRY_ATTEMPTS:
+                        raise
+                    time.sleep(_SYNC_RETRY_DELAY_SECONDS)
             if not args.quiet:
                 print(
                     f"Synced {counts['recovery']} recovery, {counts['sleep']} sleep, "
@@ -108,6 +129,14 @@ def main() -> None:
                 _notify("cadence", "WHOOP re-auth needed -- run `cadence auth` in a terminal.")
                 sys.exit(1)
             raise SystemExit(f"cadence sync failed: {e}")
+        except httpx.ConnectError as e:
+            # All retries exhausted -- still a transient network issue, not
+            # an auth problem, so the message should say so rather than
+            # sending Rajan to re-authorize for no reason.
+            if args.quiet:
+                _notify("cadence", "sync failed -- network unreachable after retries, will catch up next run.")
+                sys.exit(1)
+            raise SystemExit(f"cadence sync failed after {_SYNC_RETRY_ATTEMPTS} attempts (network unreachable): {e}")
         finally:
             conn.close()
 

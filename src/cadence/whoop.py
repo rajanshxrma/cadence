@@ -53,6 +53,18 @@ def _get_collection(endpoint_key: str, start: str | None = None, end: str | None
             if next_token:
                 page_params["nextToken"] = next_token
             response = client.get(_ENDPOINTS[endpoint_key], params=page_params)
+            if response.status_code == 401:
+                # A 401 here means the stored access token is bad and the
+                # refresh already happened upstream in get_access_token() --
+                # i.e. the stored refresh token itself is dead (WHOOP
+                # rotates it on every use; a run that refreshed but died
+                # before persisting leaves it permanently stale). The fix
+                # is always the same: re-run the interactive OAuth flow.
+                raise auth.AuthError(
+                    f"WHOOP {endpoint_key} request failed (401): {response.text} -- "
+                    "the stored refresh token is likely dead. Run `cadence auth` to "
+                    "re-authorize."
+                )
             if response.status_code != 200:
                 raise RuntimeError(f"WHOOP {endpoint_key} request failed ({response.status_code}): {response.text}")
             body = response.json()

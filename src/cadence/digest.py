@@ -41,7 +41,12 @@ def generate_digest(conn: sqlite3.Connection) -> str:
     # already found once in apple_health tests; +1 day matches brief.py's
     # established buffer for exactly this reason.
     query_end = (today + timedelta(days=1)).isoformat()
-    lines = [f"# cadence health digest -- {today.isoformat()}", ""]
+    # real em-dash (U+2014), not "--": render_digest_email.py's title regex
+    # requires exactly one em-dash-or-hyphen separator before the date, and
+    # "--" bakes a stray trailing hyphen into the parsed title (the same
+    # convention bug documented in the youtube digests -- see
+    # feedwatch-routine memory / claude-memory/youtube-digest-*).
+    lines = [f"# cadence health digest — {today.isoformat()}", ""]
 
     sleep_rows = brief.dedupe_sleep_rows(
         [dict(r) for r in store.get_sleep(conn, week_start.isoformat(), query_end)]
@@ -61,6 +66,28 @@ def generate_digest(conn: sqlite3.Connection) -> str:
         lines.append(f"**Recovery (WHOOP):** avg {sum(scores) / len(scores):.0f}%, range {min(scores):.0f}-{max(scores):.0f}%.")
     else:
         lines.append("**Recovery (WHOOP):** no data this week.")
+
+    # Rajan wears WHOOP continuously -- "no data" for the whole week almost
+    # always means the sync pipeline died (WHOOP token expiry, DNS at wake,
+    # etc.), not that nothing happened. Surface that distinction loudly
+    # instead of reporting a clean "no data this week" that reads as normal.
+    latest_recovery = store.get_recovery(conn, "0000-01-01", query_end, source="whoop")
+    latest_recovery = [dict(r) for r in latest_recovery]
+    if latest_recovery:
+        latest_date = max(r["date"] for r in latest_recovery if r.get("date"))
+        stale_days = (today - date.fromisoformat(latest_date)).days
+        if stale_days > 2:
+            lines.append(
+                f"**⚠ Sync stale:** newest WHOOP recovery row is from {latest_date} "
+                f"({stale_days} days ago) -- the sync pipeline likely needs attention "
+                f"(run `cadence auth` if it's a token expiry), this is not an actual "
+                f"data gap."
+            )
+    else:
+        lines.append(
+            "**⚠ Sync stale:** no WHOOP recovery rows exist at all -- the sync "
+            "pipeline has likely never completed successfully."
+        )
 
     workouts = [dict(r) for r in store.get_workouts(conn, week_start.isoformat(), query_end)]
     if workouts:
@@ -139,7 +166,12 @@ def commit_and_push_digest(digest_path: Path, ai_brain_path: Path = DEFAULT_AI_B
     subprocess.run(["git", "-C", str(ai_brain_path), "pull"], check=True)
     subprocess.run(["git", "-C", str(ai_brain_path), "add", str(digest_path)], check=True)
     subprocess.run(
-        ["git", "-C", str(ai_brain_path), "commit", "-m", f"cadence: weekly health digest {date.today().isoformat()}"],
+        # no colon in the message -- rajan's commit-message hook rejects any
+        # structural-prefix colon ("cadence: ..."), which silently failed
+        # this exact commit on 2026-07-26 and 2026-08-02 (see
+        # ~/.cadence/digest.err.log) and left the digest written but never
+        # landed in git.
+        ["git", "-C", str(ai_brain_path), "commit", "-m", f"added weekly health digest {date.today().isoformat()}"],
         check=True,
     )
     subprocess.run(["git", "-C", str(ai_brain_path), "push"], check=True)
