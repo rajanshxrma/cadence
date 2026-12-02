@@ -126,6 +126,7 @@ def main() -> None:
             if args.quiet:
                 # Unattended failure must surface somewhere a human will
                 # see it -- never die silently in a log nobody reads.
+                print(f"cadence sync failed: {e}", file=sys.stderr)
                 _notify("cadence", "WHOOP re-auth needed -- run `cadence auth` in a terminal.")
                 sys.exit(1)
             raise SystemExit(f"cadence sync failed: {e}")

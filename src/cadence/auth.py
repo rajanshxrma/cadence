@@ -71,6 +71,11 @@ _KEYRING_SERVICE = "cadence-whoop"
 _KEYRING_USER = "tokens"
 _KEYRING_CLIENT_USER = "client"
 
+# A `security` call that needs a Keychain dialog would block until a human
+# answers it (the 8am launchd sync once sat 25 minutes on one). Every call
+# is capped so an unattended run fails fast with a log line instead.
+_SEC_TIMEOUT_SECONDS = 10
+
 
 class AuthError(RuntimeError):
     """Raised on any OAuth failure -- missing client credentials, a state
@@ -78,33 +83,39 @@ class AuthError(RuntimeError):
     exchange/refresh failure, or no stored tokens when one is required."""
 
 
+def _sec_run(args: list[str], account: str) -> subprocess.CompletedProcess:
+    """Runs one `security` command, failing fast if it hangs (a hang means
+    macOS is waiting on a Keychain dialog nobody may be there to answer)."""
+    try:
+        return subprocess.run(["security", *args], capture_output=True, text=True, timeout=_SEC_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise AuthError(
+            f"Keychain call for {_KEYRING_SERVICE}/{account} gave no answer in "
+            f"{_SEC_TIMEOUT_SECONDS}s (macOS was likely waiting on a Keychain dialog) -- gave up."
+        ) from None
+
+
 def _sec_get(account: str) -> str | None:
     """Reads a Keychain item via the `security` CLI. Returns None if the
     item doesn't exist; raises AuthError on any other failure (e.g. the
     keychain itself is locked)."""
-    result = subprocess.run(
-        ["security", "find-generic-password", "-s", _KEYRING_SERVICE, "-a", account, "-w"],
-        capture_output=True, text=True,
-    )
+    result = _sec_run(["find-generic-password", "-s", _KEYRING_SERVICE, "-a", account, "-w"], account)
     if result.returncode == 44:  # errSecItemNotFound
         return None
     if result.returncode != 0:
-        raise AuthError(
-            f"Keychain denied access to cadence-whoop/{account}: {result.stderr.strip()}. "
-            "See README's Setup section for the `security add-generic-password -A` fix."
-        )
+        raise AuthError(f"Keychain denied access to cadence-whoop/{account}: {result.stderr.strip()}.")
     return result.stdout.rstrip("\n")
 
 
 def _sec_set(account: str, value: str) -> None:
     """Writes a Keychain item via the `security` CLI, creating or
-    replacing it. `-A` grants access to any local application without a
-    prompt -- if this is ever dropped, `keyring`'s SecItemCopyMatching-denial
-    bug (see module docstring) resurfaces on the very next read."""
-    result = subprocess.run(
-        ["security", "add-generic-password", "-s", _KEYRING_SERVICE, "-a", account, "-w", value, "-U", "-A"],
-        capture_output=True, text=True,
-    )
+    replacing it. A new item trusts only /usr/bin/security, which is the
+    only reader (`_sec_get`). Never add `-A` or `-T` here: with `-U` on an
+    existing item they make `security` rewrite the item's access list
+    (SecKeychainItemSetAccess), and macOS asks for the login keychain
+    password every time -- that dialog blocked the unattended sync. `-U`
+    alone only replaces the secret and leaves the access list as it is."""
+    result = _sec_run(["add-generic-password", "-s", _KEYRING_SERVICE, "-a", account, "-w", value, "-U"], account)
     if result.returncode != 0:
         raise AuthError(f"Failed to store credential in Keychain (cadence-whoop/{account}): {result.stderr.strip()}")
 
